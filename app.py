@@ -137,6 +137,101 @@ def fraud_checks():
         check_password()
 
 
+GUIDE = {
+    "Golden rules": [
+        "Never share an OTP, PIN, password or CVV, even with 'bank staff'.",
+        "A UPI PIN is for paying. You never need it to receive money.",
+        "Pause if a message is urgent, frightening or too good to be true.",
+        "Open official websites and apps yourself, not through links."],
+    "Digital arrest calls": [
+        "Police and courts do not arrest anyone over a video call.",
+        "Hang up. Do not transfer money to 'verify' it. Tell your family."],
+    "WhatsApp scams": [
+        "Never forward a verification code, even to a friend who asks.",
+        "Turn on two-step verification in WhatsApp settings.",
+        "If a relative asks for money from a new number, call the old one."],
+    "UPI and shopping": [
+        "Check the receiver's name before you pay.",
+        "Do not scan a QR code to 'receive' a refund or payment."],
+    "Job, loan and investment offers": [
+        "Do not pay a fee to get a job, loan or prize.",
+        "Guaranteed high returns are a warning sign."],
+    "Apps and passwords": [
+        "Do not install screen-sharing or unknown APK files for a caller.",
+        "Use a different strong password for each important account."],
+    "If you are cheated": [
+        "Call 1930 at once. Quick reporting gives a better chance.",
+        "Tell your bank and report at cybercrime.gov.in.",
+        "Keep screenshots, numbers and transaction IDs.",
+        "Report suspicious calls or messages at sancharsaathi.gov.in."],
+}
+
+QUIZ = [  # question, options, correct answer, explanation
+    ("To receive money on UPI, do you enter your PIN?", ["Yes", "No"], "No",
+     "The PIN is only for paying."),
+    ("A 'police officer' on video says you are under digital arrest.",
+     ["Pay the fine", "Hang up and report", "Stay on the call"],
+     "Hang up and report", "Digital arrest is a scam."),
+    ("A friend's WhatsApp asks for the code you just received.",
+     ["Send it", "Do not share; call the friend"],
+     "Do not share; call the friend", "It can hand over your account."),
+    ("A bank caller asks for your OTP to stop a block.",
+     ["Share it", "Refuse and call the bank yourself"],
+     "Refuse and call the bank yourself", "Never share an OTP."),
+    ("A job offer asks for a registration fee first.",
+     ["Pay it", "Treat it as a likely scam"], "Treat it as a likely scam",
+     "Paying first for a job is a warning sign."),
+    ("A caller asks you to install a screen-sharing app.",
+     ["Install it", "Refuse"], "Refuse",
+     "They could see your screen and codes."),
+    ("Which link needs the most caution?",
+     ["A bank site you typed yourself", "http://sbi-kyc-free.xyz"],
+     "http://sbi-kyc-free.xyz", "Bait words and an odd address."),
+    ("You lost money to a fraud. What first?",
+     ["Wait a few days", "Call 1930 and your bank"],
+     "Call 1930 and your bank", "Speed matters."),
+    ("A scheme promises to double your money in a week.",
+     ["Invest a little", "Avoid it"], "Avoid it",
+     "Such promises are a common trap."),
+    ("You won a lottery you never entered.",
+     ["Claim it", "Ignore and report"], "Ignore and report",
+     "You cannot win a draw you did not enter."),
+]
+
+
+def learn():
+    st.header("Stay safe from scams")
+    for title, points in GUIDE.items():
+        with st.expander(title, expanded=title == "Golden rules"):
+            for point in points:
+                st.markdown(f"- {point}")
+    text = "\n\n".join(title + "\n" + "\n".join("- " + p for p in points)
+                       for title, points in GUIDE.items())
+    st.download_button("Download this guide", text, "scam_safety_guide.txt")
+
+
+def quiz():
+    st.header("Can you spot the scam?")
+    with st.form("quiz", enter_to_submit=False):
+        answers = [st.radio(f"{n}. {q}", options, index=None, key=f"q{n}")
+                   for n, (q, options, _, _) in enumerate(QUIZ, 1)]
+        sent = st.form_submit_button("Check my score")
+    if not sent:
+        return
+    if None in answers:
+        st.warning("Please answer every question.")
+        return
+    score = sum(a == item[2] for a, item in zip(answers, QUIZ))
+    st.subheader(f"Your score: {score}/{len(QUIZ)}")
+    if score >= 8:
+        st.success("Well done. Stay alert.")
+    else:
+        st.warning("Read the Learn page and try again.")
+    for n, (a, (_, _, right, why)) in enumerate(zip(answers, QUIZ), 1):
+        mark = "✅" if a == right else "❌"
+        st.write(f"{mark} {n}. {right}. {why}")
+
+
 def file_complaint():
     st.header("File a complaint")
     st.error("First call 1930 and report at cybercrime.gov.in. "
@@ -316,5 +411,6 @@ setup()
 st.title("🛡️ Cyber Fraud Shield")
 pages = {"File complaint": file_complaint, "Public board": public_board,
          "Check for fraud": fraud_checks,
+         "Learn": learn, "Quiz": quiz,
          "Track complaint": track, "Experts": expert_area, "Admin": admin}
 pages[st.sidebar.radio("Menu", list(pages))]()
