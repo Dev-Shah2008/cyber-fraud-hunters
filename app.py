@@ -1,8 +1,10 @@
 """Cyber Fraud Shield - Streamlit website. Run: streamlit run app.py"""
+import base64
 import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import secrets
 import sqlite3
@@ -431,6 +433,48 @@ def admin():
             st.rerun()
 
 
+COLORS = {"File complaint": "#FF8A3D", "Public board": "#3DA5FF",
+          "Check for fraud": "#FF4D8D", "Learn": "#FFD23D",
+          "Quiz": "#C77DFF", "Track complaint": "#2EE6D6",
+          "Experts": "#00E676", "Admin": "#FF4B4B"}
+
+
+def page_style(color):
+    """Colour the page and draw a moving digital-rain background."""
+    rng = random.Random(7)
+    columns = ""
+    for x in range(20, 1200, 50):
+        digits = "".join(
+            f'<tspan x="{x}" dy="22">{rng.choice("01")}</tspan>'
+            for _ in range(14))
+        seconds = rng.randint(7, 16)
+        columns += (f'<g><text y="0">{digits}</text><animateTransform '
+                    'attributeName="transform" type="translate" '
+                    'from="0 -330" to="0 820" '
+                    f'dur="{seconds}s" begin="-{rng.randint(0, seconds)}s" '
+                    'repeatCount="indefinite"/></g>')
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" '
+           'preserveAspectRatio="xMidYMid slice" font-family="monospace" '
+           f'font-size="18" fill="{color}" opacity="0.16">{columns}</svg>')
+    image = base64.b64encode(svg.encode()).decode()
+    st.markdown(f"""<style>
+.stApp {{background: #0A0F1C url("data:image/svg+xml;base64,{image}")
+        center / cover fixed;}}
+[data-testid="stHeader"] {{background: transparent;}}
+[data-testid="stSidebar"] {{border-right: 2px solid {color};}}
+h2, h3 {{color: {color} !important;}}
+.hero {{border-color: {color} !important;
+       box-shadow: 0 0 22px {color}66 !important;}}
+.hero h1 {{color: {color} !important;}}
+.stButton button, .stFormSubmitButton button, .stDownloadButton button {{
+       border-color: {color} !important;}}
+.stButton button:hover, .stFormSubmitButton button:hover {{
+       box-shadow: 0 0 12px {color} !important;}}
+[data-testid="stForm"], [data-testid="stExpander"] {{
+       background: rgba(18, 26, 46, .88); border-color: {color};}}
+</style>""", unsafe_allow_html=True)
+
+
 st.set_page_config(page_title="Cyber Fraud Shield", page_icon="🛡️")
 setup()
 st.markdown("""
@@ -454,4 +498,6 @@ pages = {"File complaint": file_complaint, "Public board": public_board,
          "Check for fraud": fraud_checks,
          "Learn": learn, "Quiz": quiz,
          "Track complaint": track, "Experts": expert_area, "Admin": admin}
-pages[st.sidebar.radio("Menu", list(pages))]()
+page = st.sidebar.radio("Menu", list(pages))
+page_style(COLORS[page])
+pages[page]()
