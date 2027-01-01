@@ -1,0 +1,290 @@
+"""Cyber Fraud Shield - Streamlit website. Run: streamlit run app.py"""
+import hashlib
+import hmac
+import re
+import secrets
+import sqlite3
+
+import pandas as pd
+import streamlit as st
+
+DB = "fraud.db"
+TYPES = ["UPI", "OTP", "Phishing", "Job", "Lottery", "Loan",
+         "WhatsApp", "Other"]
+
+
+def query(sql, values=()):
+    """Run one SQL command safely and return any rows."""
+    con = sqlite3.connect(DB, timeout=10)
+    con.row_factory = sqlite3.Row
+    try:
+        with con:
+            return [dict(r) for r in con.execute(sql, values).fetchall()]
+    finally:
+        con.close()
+
+
+def setup():
+    query("""CREATE TABLE IF NOT EXISTS cases(
+        code TEXT PRIMARY KEY, name TEXT, mobile TEXT, city TEXT, type TEXT,
+        amount REAL, story TEXT, suspect TEXT, public_story TEXT DEFAULT '',
+        status TEXT DEFAULT 'Pending', created TEXT DEFAULT CURRENT_DATE)""")
+    query("""CREATE TABLE IF NOT EXISTS experts(
+        email TEXT PRIMARY KEY, name TEXT, proof TEXT, salt TEXT,
+        password TEXT, approved INTEGER DEFAULT 0)""")
+    query("""CREATE TABLE IF NOT EXISTS tips(
+        id INTEGER PRIMARY KEY, code TEXT, expert TEXT, tip TEXT,
+        approved INTEGER DEFAULT 0)""")
+
+
+def hash_password(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(),
+                               bytes.fromhex(salt), 200_000).hex()
+
+
+def redact(text):
+    """Hide links, emails, UPI IDs and long numbers."""
+    text = re.sub(r"(https?://|www\.)\S+", "[link]", text)
+    text = re.sub(r"\S+@\S+", "[id]", text)
+    return re.sub(r"\+?\d[\d\s-]{4,}\d", "[number]", text)
+
+
+RISK_WORDS = {"otp": 25, "urgent": 15, "lottery": 30, "winner": 25,
+              "prize": 25, "kyc": 20, "blocked": 20, "click": 10,
+              "verify": 10, "password": 20, "refund": 15, "loan": 10,
+              "job": 5, "pin": 20, "arrest": 30, "code": 10, "invest": 20}
+
+
+def show_risk(score, reasons):
+    score = min(score, 100)
+    level = "High" if score >= 60 else "Medium" if score >= 30 else "Low"
+    st.metric("Risk score", f"{score}/100", level, delta_color="off")
+    for reason in reasons:
+        st.text("- " + reason)
+    st.caption("These are simple rules. A low score does not prove it is safe.")
+
+
+def check_message():
+    st.subheader("SMS / WhatsApp message")
+    message = st.text_area("Paste the message")
+    if not st.button("Check message") or not message.strip():
+        return
+    words = set(re.findall(r"[a-z]+", message.lower()))
+    found = sorted(words & set(RISK_WORDS))
+    score = sum(RISK_WORDS[word] for word in found)
+    reasons = [f"Warning word: {word}" for word in found]
+    if re.search(r"https?://|www\.", message):
+        score += 20
+        reasons.append("Contains a link")
+    if re.search(r"\b[6-9]\d{9}\b", message):
+        score += 10
+        reasons.append("Contains a mobile number")
+    show_risk(score, reasons)
+
+
+def check_link():
+    st.subheader("Link safety")
+    url = st.text_input("Paste the link").strip().lower()
+    if not st.button("Check link") or not url:
+        return
+    rest = re.sub(r"^https?://", "", url)
+    domain = re.split(r"[/?#]", rest)[0]
+    domain = domain[4:] if domain.startswith("www.") else domain
+    rules = (
+        (not url.startswith("https://"), 20, "Does not start with https://"),
+        ("@" in url, 30, "Contains @, which can hide the real site"),
+        (domain in ("bit.ly", "tinyurl.com", "cutt.ly", "is.gd"), 30,
+         "Shortened link"),
+        (re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}", domain), 35, "IP address"),
+        (domain.count("-") >= 2, 15, "Many hyphens"),
+        (not domain.isascii(), 40, "Look-alike foreign characters"),
+        (re.search(r"kyc|reward|prize|verify|free|login", domain), 25,
+         "Bait word in the domain"),
+    )
+    hits = [(points, text) for bad, points, text in rules if bad]
+    show_risk(sum(p for p, _ in hits), [text for _, text in hits])
+
+
+def check_password():
+    st.subheader("Password strength")
+    st.caption("Use a similar practice password, not your real one.")
+    password = st.text_input("Practice password", type="password")
+    if not password:
+        return
+    kinds = sum(bool(re.search(p, password))
+                for p in (r"[a-z]", r"[A-Z]", r"\d", r"[^A-Za-z0-9]"))
+    if password.lower() in ("123456", "password", "qwerty", "india123"):
+        st.error("Very weak: common password")
+    elif len(password) >= 12 and kinds >= 3:
+        st.success("Strong")
+    elif len(password) >= 8 and kinds >= 2:
+        st.warning("Medium")
+    else:
+        st.error("Weak")
+
+
+def fraud_checks():
+    st.header("Check for fraud")
+    message_tab, link_tab, password_tab = st.tabs(
+        ["Message", "Link", "Password"])
+    with message_tab:
+        check_message()
+    with link_tab:
+        check_link()
+    with password_tab:
+        check_password()
+
+
+def file_complaint():
+    st.header("File a complaint")
+    st.error("First call 1930 and report at cybercrime.gov.in. "
+             "This website is NOT a police complaint.")
+    with st.form("complaint", clear_on_submit=True):
+        name = st.text_input("Your name")
+        mobile = st.text_input("Mobile number (kept private)")
+        city = st.text_input("City")
+        kind = st.selectbox("Fraud type", TYPES)
+        amount = st.number_input("Amount lost (Rs.)", min_value=0.0)
+        story = st.text_area("What happened? Never type an OTP or PIN.")
+        suspect = st.text_area("Suspect's number, UPI ID or link")
+        agree = st.checkbox("I agree that approved experts may see this "
+                            "case, and a masked version may be public.")
+        sent = st.form_submit_button("Submit")
+    if not sent:
+        return
+    if not (name.strip() and city.strip() and story.strip() and agree):
+        st.warning("Fill in name, city, story and tick the box.")
+    elif not re.fullmatch(r"[6-9]\d{9}", mobile):
+        st.warning("Enter a valid 10-digit mobile number.")
+    else:
+        code = secrets.token_hex(8)
+        query("INSERT INTO cases(code,name,mobile,city,type,amount,story,"
+              "suspect) VALUES(?,?,?,?,?,?,?,?)",
+              (code, name, mobile, city.title(), kind, amount, story, suspect))
+        st.success("Submitted. Save this private tracking code:")
+        st.code(code)
+
+
+def public_board():
+    st.header("Public case board")
+    rows = query("SELECT type, city, amount, public_story AS story, created "
+                 "FROM cases WHERE status='Published'")
+    if not rows:
+        st.info("No published cases yet.")
+        return
+    data = pd.DataFrame(rows)
+    st.metric("Total reported loss (Rs.)", f"{data['amount'].sum():,.0f}")
+    st.bar_chart(data.groupby("type")["amount"].sum())
+    st.dataframe(data, hide_index=True)
+
+
+def track():
+    st.header("Track my complaint")
+    code = st.text_input("Tracking code", type="password").strip()
+    if not code:
+        return
+    case = query("SELECT status FROM cases WHERE code=?", (code,))
+    if not case:
+        st.warning("Code not found.")
+        return
+    st.write("Status:", case[0]["status"])
+    st.warning("Never pay anyone who promises to recover your money.")
+    for row in query("SELECT tip FROM tips WHERE code=? AND approved=1",
+                     (code,)):
+        st.text(row["tip"])
+
+
+def expert_area():
+    st.header("Cyber expert area")
+    login, register = st.tabs(["Log in", "Register"])
+    with register, st.form("register", clear_on_submit=True):
+        name = st.text_input("Full name")
+        email = st.text_input("Email").strip().lower()
+        proof = st.text_input("Certificate ID, employer or LinkedIn")
+        password = st.text_input("Password (8+ characters)", type="password")
+        if st.form_submit_button("Register"):
+            if not (name and proof and "@" in email and len(password) >= 8):
+                st.warning("Complete every field correctly.")
+            elif query("SELECT 1 FROM experts WHERE email=?", (email,)):
+                st.warning("This email is already registered.")
+            else:
+                salt = secrets.token_hex(16)
+                query("INSERT INTO experts(email,name,proof,salt,password) "
+                      "VALUES(?,?,?,?,?)", (email, name, proof, salt,
+                                            hash_password(password, salt)))
+                st.success("Registered. Wait for admin approval.")
+    with login:
+        email = st.text_input("Your email").strip().lower()
+        password = st.text_input("Your password", type="password")
+        if st.button("Log in"):
+            rows = query("SELECT * FROM experts WHERE email=? AND approved=1",
+                         (email,))
+            if rows and hmac.compare_digest(
+                    rows[0]["password"],
+                    hash_password(password, rows[0]["salt"])):
+                st.session_state.expert = email
+            else:
+                st.error("Wrong details or not yet approved.")
+    me = st.session_state.get("expert")
+    if not me or not query("SELECT 1 FROM experts WHERE email=? "
+                           "AND approved=1", (me,)):
+        return
+    st.success(f"Logged in as {me}")
+    for case in query("SELECT * FROM cases WHERE status='Published'"):
+        with st.expander(f"{case['type']} | {case['city']} | "
+                         f"Rs.{case['amount']:,.0f} | {case['created']}"):
+            st.text(case["public_story"])
+            st.text("Suspect details (unverified):\n" + case["suspect"])
+            tip = st.text_area("Your finding", key="t" + case["code"])
+            if st.button("Send for review", key="b" + case["code"]) and tip:
+                query("INSERT INTO tips(code,expert,tip) VALUES(?,?,?)",
+                      (case["code"], me, tip))
+                st.success("Sent to admin.")
+
+
+def admin():
+    st.header("Admin")
+    try:
+        real = st.secrets["ADMIN_PASSWORD"]
+    except (KeyError, FileNotFoundError):
+        st.info("Set ADMIN_PASSWORD in .streamlit/secrets.toml")
+        return
+    typed = st.text_input("Admin password", type="password")
+    if not hmac.compare_digest(typed.encode(), real.encode()):
+        return
+
+    st.subheader("Experts waiting")
+    for e in query("SELECT * FROM experts WHERE approved=0"):
+        st.text(f"{e['name']} | {e['email']} | {e['proof']}")
+        if st.button("Approve", key=e["email"]):
+            query("UPDATE experts SET approved=1 WHERE email=?", (e["email"],))
+            st.rerun()
+
+    st.subheader("Cases waiting")
+    for c in query("SELECT * FROM cases WHERE status='Pending'"):
+        with st.expander(f"{c['name']} | {c['mobile']} | {c['type']}"):
+            st.text(c["story"] + "\n\nSuspect: " + c["suspect"])
+            safe = st.text_area("Public version (remove all names)",
+                                redact(c["story"]), key="s" + c["code"])
+            for label, status in (("Publish", "Published"),
+                                  ("Reject", "Rejected")):
+                if st.button(label, key=label + c["code"]):
+                    query("UPDATE cases SET status=?, public_story=? "
+                          "WHERE code=?", (status, safe, c["code"]))
+                    st.rerun()
+
+    st.subheader("Expert findings waiting")
+    for t in query("SELECT * FROM tips WHERE approved=0"):
+        st.text(f"{t['expert']}: {t['tip']}")
+        if st.button("Release to victim", key=f"tip{t['id']}"):
+            query("UPDATE tips SET approved=1 WHERE id=?", (t["id"],))
+            st.rerun()
+
+
+st.set_page_config(page_title="Cyber Fraud Shield", page_icon="🛡️")
+setup()
+st.title("🛡️ Cyber Fraud Shield")
+pages = {"File complaint": file_complaint, "Public board": public_board,
+         "Check for fraud": fraud_checks,
+         "Track complaint": track, "Experts": expert_area, "Admin": admin}
+pages[st.sidebar.radio("Menu", list(pages))]()
