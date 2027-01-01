@@ -32,6 +32,8 @@ def setup():
     query("""CREATE TABLE IF NOT EXISTS experts(
         email TEXT PRIMARY KEY, name TEXT, proof TEXT, salt TEXT,
         password TEXT, approved INTEGER DEFAULT 0)""")
+    query("""CREATE TABLE IF NOT EXISTS claims(
+        code TEXT, expert TEXT, UNIQUE(code, expert))""")
     query("""CREATE TABLE IF NOT EXISTS tips(
         id INTEGER PRIMARY KEY, code TEXT, expert TEXT, tip TEXT,
         approved INTEGER DEFAULT 0)""")
@@ -146,7 +148,8 @@ def file_complaint():
         kind = st.selectbox("Fraud type", TYPES)
         amount = st.number_input("Amount lost (Rs.)", min_value=0.0)
         story = st.text_area("What happened? Never type an OTP or PIN.")
-        suspect = st.text_area("Suspect's number, UPI ID or link")
+        phone = st.text_input("Suspect's mobile number (optional, 10 digits)")
+        other = st.text_area("Suspect's UPI ID or link (optional)")
         agree = st.checkbox("I agree that approved experts may see this "
                             "case, and a masked version may be public.")
         sent = st.form_submit_button("Submit")
@@ -156,12 +159,16 @@ def file_complaint():
         st.warning("Fill in name, city, story and tick the box.")
     elif not re.fullmatch(r"[6-9]\d{9}", mobile):
         st.warning("Enter a valid 10-digit mobile number.")
+    elif phone.strip() and not re.fullmatch(r"[6-9]\d{9}", phone.strip()):
+        st.warning("Suspect's number must be 10 digits starting with 6 to 9.")
     else:
+        suspect = f"Mobile: {phone.strip()}\nUPI/link: {other.strip()}"
         code = secrets.token_hex(8)
         query("INSERT INTO cases(code,name,mobile,city,type,amount,story,"
               "suspect) VALUES(?,?,?,?,?,?,?,?)",
               (code, name, mobile, city.title(), kind, amount, story, suspect))
-        st.success("Submitted. Save this private tracking code:")
+        st.success("Submitted. It will appear on the public board after "
+                   "admin approval. Save this private tracking code:")
         st.code(code)
 
 
@@ -188,6 +195,8 @@ def track():
         st.warning("Code not found.")
         return
     st.write("Status:", case[0]["status"])
+    team = query("SELECT COUNT(*) AS n FROM claims WHERE code=?", (code,))
+    st.write("Experts working on it:", team[0]["n"])
     st.warning("Never pay anyone who promises to recover your money.")
     for row in query("SELECT tip FROM tips WHERE code=? AND approved=1",
                      (code,)):
@@ -235,11 +244,32 @@ def expert_area():
                          f"Rs.{case['amount']:,.0f} | {case['created']}"):
             st.text(case["public_story"])
             st.text("Suspect details (unverified):\n" + case["suspect"])
-            tip = st.text_area("Your finding", key="t" + case["code"])
-            if st.button("Send for review", key="b" + case["code"]) and tip:
-                query("INSERT INTO tips(code,expert,tip) VALUES(?,?,?)",
-                      (case["code"], me, tip))
-                st.success("Sent to admin.")
+            work_on(case["code"], me)
+
+
+def work_on(code, me):
+    """Let an expert take up a case, then send findings."""
+    team = [r["expert"] for r in query(
+        "SELECT expert FROM claims WHERE code=?", (code,))]
+    st.write(f"Experts working on this case: {len(team)}")
+    if me not in team:
+        if st.button("Start working", key="w" + code):
+            query("INSERT OR IGNORE INTO claims VALUES(?,?)", (code, me))
+            st.rerun()
+        return
+    st.success("You are working on this case.")
+    tip = st.text_area("Your finding", key="t" + code)
+    if st.button("Send for review", key="b" + code) and tip.strip():
+        query("INSERT INTO tips(code,expert,tip) VALUES(?,?,?)",
+              (code, me, tip))
+        st.success("Sent to admin.")
+    for row in query("SELECT tip, approved FROM tips WHERE code=? "
+                     "AND expert=?", (code, me)):
+        state = "Released" if row["approved"] else "Waiting for admin"
+        st.text(f"{state}: {row['tip']}")
+    if st.button("Stop working", key="x" + code):
+        query("DELETE FROM claims WHERE code=? AND expert=?", (code, me))
+        st.rerun()
 
 
 def admin():
