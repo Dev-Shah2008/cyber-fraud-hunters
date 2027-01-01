@@ -1,6 +1,8 @@
 """Cyber Fraud Shield - Streamlit website. Run: streamlit run app.py"""
 import hashlib
 import hmac
+import json
+import os
 import re
 import secrets
 import sqlite3
@@ -9,6 +11,7 @@ import pandas as pd
 import streamlit as st
 
 DB = "fraud.db"
+JSON_FILE = "data.json"
 TYPES = ["UPI", "OTP", "Phishing", "Job", "Lottery", "Loan",
          "WhatsApp", "Other"]
 
@@ -19,9 +22,26 @@ def query(sql, values=()):
     con.row_factory = sqlite3.Row
     try:
         with con:
-            return [dict(r) for r in con.execute(sql, values).fetchall()]
+            rows = [dict(r) for r in con.execute(sql, values).fetchall()]
     finally:
         con.close()
+    if sql.startswith(("INSERT", "UPDATE", "DELETE")):
+        save_json()                     # keep the JSON copy up to date
+    return rows
+
+
+def save_json():
+    """Copy all records to a JSON file (passwords are left out)."""
+    data = {
+        "complaints": query("SELECT * FROM cases"),
+        "experts": query("SELECT email, name, proof, approved FROM experts"),
+        "working": query("SELECT * FROM claims"),
+        "findings": query("SELECT * FROM tips"),
+    }
+    temp = f"{JSON_FILE}.{secrets.token_hex(4)}.tmp"
+    with open(temp, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=4, ensure_ascii=False)
+    os.replace(temp, JSON_FILE)
 
 
 def setup():
@@ -378,6 +398,11 @@ def admin():
     if not hmac.compare_digest(typed.encode(), real.encode()):
         return
 
+    save_json()
+    with open(JSON_FILE, encoding="utf-8") as file:
+        st.download_button("Download all data (JSON)", file.read(),
+                           "data.json", "application/json")
+
     st.subheader("Experts waiting")
     for e in query("SELECT * FROM experts WHERE approved=0"):
         st.text(f"{e['name']} | {e['email']} | {e['proof']}")
@@ -408,7 +433,23 @@ def admin():
 
 st.set_page_config(page_title="Cyber Fraud Shield", page_icon="🛡️")
 setup()
-st.title("🛡️ Cyber Fraud Shield")
+st.markdown("""
+<style>
+.hero {padding: 1.4rem; border: 1px solid #00C97B; border-radius: 16px;
+       background: linear-gradient(135deg, #07121F, #0E2A3A);
+       box-shadow: 0 0 22px rgba(0,201,123,.35); margin-bottom: 1rem;}
+.hero h1 {color: #3DFFB0; margin: 0; padding: 0; font-family: monospace;}
+.hero p {color: #CFE8FF; margin: .4rem 0 0;}
+.stButton button, .stFormSubmitButton button, .stDownloadButton button {
+       border: 1px solid #00C97B; border-radius: 10px;}
+.stButton button:hover, .stFormSubmitButton button:hover {
+       box-shadow: 0 0 12px #00C97B;}
+[data-testid="stExpander"], [data-testid="stForm"] {border-radius: 14px;}
+</style>
+<div class="hero"><h1>🛡️ CYBER FRAUD SHIELD</h1>
+<p>Spot the scam. Report it fast. Fight back together.<br>
+<b>Cheated? Call 1930 now.</b></p></div>
+""", unsafe_allow_html=True)
 pages = {"File complaint": file_complaint, "Public board": public_board,
          "Check for fraud": fraud_checks,
          "Learn": learn, "Quiz": quiz,
