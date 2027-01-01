@@ -139,7 +139,7 @@ def file_complaint():
     st.header("File a complaint")
     st.error("First call 1930 and report at cybercrime.gov.in. "
              "This website is NOT a police complaint.")
-    with st.form("complaint", clear_on_submit=True):
+    with st.form("complaint", enter_to_submit=False):
         name = st.text_input("Your name")
         mobile = st.text_input("Mobile number (kept private)")
         city = st.text_input("City")
@@ -197,7 +197,7 @@ def track():
 def expert_area():
     st.header("Cyber expert area")
     login, register = st.tabs(["Log in", "Register"])
-    with register, st.form("register", clear_on_submit=True):
+    with register, st.form("register", enter_to_submit=False):
         name = st.text_input("Full name")
         email = st.text_input("Email").strip().lower()
         proof = st.text_input("Certificate ID, employer or LinkedIn")
