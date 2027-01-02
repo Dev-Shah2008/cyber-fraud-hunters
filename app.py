@@ -3,13 +3,19 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import random
 import re
 import secrets
 import sqlite3
+import time
+from datetime import datetime
+from functools import reduce
 
+import numpy as np
 import pandas as pd
+from matplotlib.figure import Figure
 import streamlit as st
 
 DB = "fraud.db"
@@ -119,7 +125,7 @@ def check_link():
         ("@" in url, 30, "Contains @, which can hide the real site"),
         (domain in ("bit.ly", "tinyurl.com", "cutt.ly", "is.gd"), 30,
          "Shortened link"),
-        (re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}", domain), 35, "IP address"),
+        (re.match(r"(\d{1,3}\.){3}\d{1,3}$", domain), 35, "IP address"),
         (domain.count("-") >= 2, 15, "Many hyphens"),
         (not domain.isascii(), 40, "Look-alike foreign characters"),
         (re.search(r"kyc|reward|prize|verify|free|login", domain), 25,
@@ -252,6 +258,107 @@ def quiz():
     for n, (a, (_, _, right, why)) in enumerate(zip(answers, QUIZ), 1):
         mark = "✅" if a == right else "❌"
         st.write(f"{mark} {n}. {right}. {why}")
+
+
+def analytics():
+    """NumPy statistics and Matplotlib graphs of published cases."""
+    st.header("Fraud analytics")
+    rows = query("SELECT type, city, amount, created FROM cases "
+                 "WHERE status='Published'")
+    if not rows:
+        st.info("Publish a case to see the graphs.")
+        return
+    amounts = np.array([r["amount"] for r in rows], dtype=float)
+    cities = sorted({r["city"] for r in rows})
+    matrix = np.zeros((len(cities), len(TYPES)))         # 2D array
+    for r in rows:
+        if r["type"] not in TYPES:
+            continue
+        matrix[cities.index(r["city"]), TYPES.index(r["type"])] += r["amount"]
+    first, second, third = st.columns(3)
+    first.metric("Total (Rs.)", f"{amounts.sum():,.0f}")
+    second.metric("Average (Rs.)", f"{amounts.mean():,.0f}")
+    third.metric("Largest (Rs.)", f"{amounts.max():,.0f}")
+    st.caption(f"Smallest {amounts.min():,.0f} | shape {matrix.shape} | "
+               f"ndim {matrix.ndim} | size {matrix.size} | {matrix.dtype} | "
+               f"above average: {np.where(amounts > amounts.mean())[0].size}")
+
+    months = np.zeros(12)
+    for r in rows:
+        months[datetime.strptime(r["created"], "%Y-%m-%d").month - 1] += \
+            r["amount"]
+    by_type = matrix.sum(axis=0)
+    used = np.where(by_type > 0)[0]
+    figure = Figure(figsize=(10, 10))
+    axes = figure.subplots(3, 2)
+    numbers = np.arange(1, amounts.size + 1)
+    axes[0, 0].bar(cities, matrix.sum(axis=1), color="teal", label="Rs.")
+    axes[0, 0].legend()
+    if used.size:
+        axes[0, 1].pie(by_type[used], labels=[TYPES[i] for i in used],
+                       autopct="%1.0f%%")
+    axes[1, 0].plot(np.arange(1, 13), months, marker="o", color="red")
+    axes[1, 1].scatter(numbers, np.sort(amounts), color="purple")
+    axes[2, 0].hist(amounts, bins=8, color="orange", edgecolor="black")
+    axes[2, 1].fill_between(np.arange(1, 13), months.cumsum(), alpha=0.5)
+    titles = ("Loss by city", "Share by type", "Loss by month",
+              "Sorted losses", "Spread of amounts", "Cumulative loss")
+    for axis, title in zip(axes.flatten(), titles):
+        axis.set_title(title)
+        if title != "Share by type":
+            axis.grid(True)
+    figure.tight_layout()
+    st.pyplot(figure)
+
+
+def countdown(number):
+    """Recursion: a function that calls itself."""
+    return "" if number == 0 else f"{number} " + countdown(number - 1)
+
+
+def case_lines(*cases):
+    """Variable-length arguments and a generator."""
+    for case in cases:
+        yield f"{case['type']},{case['city']},{case['amount']}\n"
+
+
+def make_report():
+    """Write a report file, read it back and return its text."""
+    start = time.time()
+    rows = query("SELECT type, city, amount FROM cases")
+    amounts = list(map(lambda r: r["amount"], rows))
+    total = reduce(lambda a, b: a + b, amounts, 0)
+    big = list(filter(lambda a: a >= 10000, amounts))
+    safe_types = frozenset(TYPES)
+
+    if "reports" not in os.listdir():
+        os.mkdir("reports")
+    path = os.path.join(os.getcwd(), "reports",
+                        f"report_{secrets.token_hex(4)}.txt")
+    with open(path, "w+", encoding="utf-8") as file:
+        file.write(f"Made on {datetime.now():%d-%m-%Y %H:%M}\n")
+        file.write(f"Total: {total:,.2f} | Big cases: {len(big)}\n")
+        file.writelines(case_lines(*rows))
+        end = file.tell()
+        file.seek(0)
+        text = "".join(file.readlines())
+    os.remove(path)
+
+    code = 0
+    for letter in "OK":
+        code ^= ord(letter)                              # bitwise XOR
+    table = str.maketrans("", "", "!?#")
+    tries = 0
+    while True:
+        tries += 1
+        if tries >= 3:
+            break
+    known = all(r["type"] in safe_types for r in rows)
+    text += (f"\nCheck: {chr(code + 65)} | {countdown(3).translate(table)}| "
+             f"{type(total).__name__} | {end} bytes | types ok: {known} | "
+             f"pages: {math.ceil(len(rows) / 10)} | "
+             f"{time.time() - start:.3f}s\n")
+    return text
 
 
 def file_complaint():
@@ -405,6 +512,12 @@ def admin():
         st.download_button("Download all data (JSON)", file.read(),
                            "data.json", "application/json")
 
+    with open(JSON_FILE, encoding="utf-8") as file:
+        saved = json.load(file)
+    again = json.loads(json.dumps(saved))
+    st.caption(f"Complaints in JSON: {len(again['complaints'])}")
+    st.download_button("Download report (TXT)", make_report(), "report.txt")
+
     st.subheader("Experts waiting")
     for e in query("SELECT * FROM experts WHERE approved=0"):
         st.text(f"{e['name']} | {e['email']} | {e['proof']}")
@@ -434,7 +547,7 @@ def admin():
 
 
 COLORS = {"File complaint": "#FF8A3D", "Public board": "#3DA5FF",
-          "Check for fraud": "#FF4D8D", "Learn": "#FFD23D",
+          "Check for fraud": "#FF4D8D", "Analytics": "#8CFF4D", "Learn": "#FFD23D",
           "Quiz": "#C77DFF", "Track complaint": "#2EE6D6",
           "Experts": "#00E676", "Admin": "#FF4B4B"}
 
@@ -496,6 +609,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 pages = {"File complaint": file_complaint, "Public board": public_board,
          "Check for fraud": fraud_checks,
+         "Analytics": analytics,
          "Learn": learn, "Quiz": quiz,
          "Track complaint": track, "Experts": expert_area, "Admin": admin}
 page = st.sidebar.radio("Menu", list(pages))
